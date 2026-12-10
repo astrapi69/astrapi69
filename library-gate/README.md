@@ -20,6 +20,11 @@ gh workflow run library-gate.yml -R astrapi69/astrapi69 \
 The run summary names the gated commit, its tree and its version, and one line per check with what it measured. A
 check that found nothing to measure fails; it never reads as green.
 
+The gate job sets up a SoftHSM2 token on its runner, with the label, the test PINs and the system property
+`PKCS11_TEST_CONFIG` of crypt-data's own CI, so the PKCS#11 tests of a library run in the gate instead of skipping
+themselves; a library without such tests ignores it. The line of the test count names how many tests were skipped:
+compare that number with the library's own CI run of the same tree.
+
 The scripts the workflow calls are the files of this directory:
 
 | File | What it checks |
