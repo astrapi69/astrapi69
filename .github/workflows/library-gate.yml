@@ -80,6 +80,30 @@ jobs:
         run: |
           sudo apt-get update || echo "apt-get update reported errors; continuing to the install"
           sudo apt-get install -y xvfb fluxbox wmctrl x11-utils iproute2
+      # Without a PKCS#11 module the PKCS#11 tests of a library skip themselves through JUnit assumptions, and the gate
+      # read green with them skipped: the gate of crypt-data 13.4 (run 48504866298) skipped 13 tests where the
+      # library's own CI, which sets a token up, skipped 7. The setup is the one of crypt-data's gradle.yml: a token
+      # made on this runner for this run, with the label and the test PINs its tests expect, and the SunPKCS11
+      # configuration its tests take from the system property PKCS11_TEST_CONFIG. A library without such tests ignores
+      # both.
+      - name: Set up a SoftHSM2 token for the PKCS#11 tests
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y softhsm2
+          mkdir -p "$HOME/.config/softhsm2/tokens"
+          printf 'directories.tokendir = %s/.config/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n' "$HOME" \
+            > "$HOME/.config/softhsm2/softhsm2.conf"
+          softhsm2-util --init-token --free --label mystic-crypt-test --so-pin 654321 --pin 123456
+          MODULE=""
+          for candidate in /usr/lib/softhsm/libsofthsm2.so /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so; do
+            if [ -f "$candidate" ]; then MODULE="$candidate"; break; fi
+          done
+          test -n "$MODULE" || { echo "no libsofthsm2.so on this runner"; exit 1; }
+          printf 'name = SoftHsmGate\nlibrary = %s\nslotListIndex = 0\n' "$MODULE" > "$HOME/softhsm-pkcs11.cfg"
+          echo "PKCS11_TEST_CONFIG=$HOME/softhsm-pkcs11.cfg" >> "$GITHUB_ENV"
+          initialized=$(softhsm2-util --show-slots | grep -c 'Initialized: *yes' || true)
+          test "$initialized" -ge 1 || { echo "no initialized SoftHSM2 token"; exit 1; }
+          echo "SoftHSM2: $initialized initialized token, module $MODULE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The gated commit, its version and an empty local Maven repository
         working-directory: lib
         env:
@@ -95,14 +119,17 @@ jobs:
           java -version 2>&1 | head -1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The tests, forced
         working-directory: lib
-        run: ./gradlew --no-daemon --no-build-cache test --rerun
+        run: ./gradlew --no-daemon --no-build-cache -DPKCS11_TEST_CONFIG="$PKCS11_TEST_CONFIG" test --rerun
       - name: Count the forced test results
         if: always()
         run: python3 -I harness/library-gate/count_tests.py "$LIBRARY test" lib/build/test-results/test | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The build and javadoc
         working-directory: lib
         run: |
-          ./gradlew --no-daemon --no-build-cache build javadoc 2>&1 | tee ../build.log
+          # the same system property as the forced tests: where a library hands it to its test task it is an input of
+          # that task, and without it this build would run the tests a second time, without the token's configuration,
+          # over the results just counted
+          ./gradlew --no-daemon --no-build-cache -DPKCS11_TEST_CONFIG="$PKCS11_TEST_CONFIG" build javadoc 2>&1 | tee ../build.log
           grep -E '^apiCompatibility: ' ../build.log | tee -a "$GITHUB_STEP_SUMMARY" || echo "apiCompatibility: not in this build (no gradle/api-compatibility.gradle)" | tee -a "$GITHUB_STEP_SUMMARY"
       # the measurements below also run after a red build (the API comparison fails the build, and the jar is built
       # before it), so one run reports everything; the run stays red
