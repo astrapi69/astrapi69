@@ -1,0 +1,136 @@
+name: central release check
+
+# Started by hand only, once a release is published in the Central Portal. It reads the release from
+# repo1.maven.org the way a consumer does: the release directory lists the same files as the previous release's,
+# with the version changed; every file answers 200; its .md5 and .sha1 match it; and its .asc is a good signature
+# made by the expected signing key of the expected primary key, both compared by fingerprint, read from gpg's
+# status lines. The key comes from a keyserver, as the library's README tells a consumer to fetch it. Each file
+# gets a line in the run summary; a missing file, a mismatch or an empty listing turns the run red.
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: 'Group id'
+        required: true
+        default: 'io.github.astrapi69'
+      artifact:
+        description: 'Artifact id (for example mystic-crypt)'
+        required: true
+      version:
+        description: 'The release to check (for example 13.13)'
+        required: true
+      previous_version:
+        description: 'The release before it, whose file set the new one must have'
+        required: true
+      primary_fingerprint:
+        description: 'Fingerprint of the primary key, 40 hex digits without spaces'
+        required: true
+        default: '5B2FA6B11E298BC09287F423D8C403518C49CA75'
+      signing_fingerprint:
+        description: 'Fingerprint of the key that makes the signatures (the signing subkey), 40 hex digits'
+        required: true
+        default: '6D67F8442A6FCC96BD7C1B5E9FCF7C9710E2BD8D'
+
+permissions: {}
+
+# bash with -eo pipefail: without "shell: bash" a run step is "bash -e" only
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    env:
+      GROUP: ${{ inputs.group }}
+      ARTIFACT: ${{ inputs.artifact }}
+      VERSION: ${{ inputs.version }}
+      PREVIOUS: ${{ inputs.previous_version }}
+      PRIMARY: ${{ inputs.primary_fingerprint }}
+      SIGNING: ${{ inputs.signing_fingerprint }}
+    steps:
+      - name: Compare the file set with the previous release
+        run: |
+          set -euo pipefail
+          base="https://repo1.maven.org/maven2/${GROUP//.//}/${ARTIFACT}"
+          list() {
+            curl -fsS "$base/$1/" | grep -o 'href="[^"]*"' | sed -e 's/^href="//' -e 's/"$//' \
+              | grep -v -e '^\.\./$' | sed "s/${1//./\\.}/VERSION/g" | sort
+          }
+          list "$PREVIOUS" > previous.txt
+          list "$VERSION" > current.txt
+          echo "previous release $PREVIOUS: $(wc -l < previous.txt) files; release $VERSION: $(wc -l < current.txt) files"
+          if [ ! -s current.txt ]; then
+            echo "::error::the directory of $VERSION lists no files"
+            exit 1
+          fi
+          if ! diff previous.txt current.txt; then
+            echo "::error::the file set of $VERSION differs from the one of $PREVIOUS (lines above: < previous, > new)"
+            exit 1
+          fi
+          grep -v -E '\.(asc|md5|sha1|sha256|sha512)$' current.txt | sed "s/VERSION/$VERSION/g" > main-files.txt
+          echo "files to check: $(wc -l < main-files.txt)"
+          cat main-files.txt
+          if [ ! -s main-files.txt ]; then
+            echo "::error::no file besides checksums and signatures"
+            exit 1
+          fi
+
+      - name: Fetch the key
+        run: |
+          set -euo pipefail
+          for server in hkps://keys.openpgp.org hkps://keyserver.ubuntu.com; do
+            if gpg --batch --keyserver "$server" --recv-keys "$PRIMARY"; then
+              echo "key fetched from $server"
+              break
+            fi
+          done
+          gpg --batch --with-colons --fingerprint "$PRIMARY" | grep '^fpr:' | cut -d: -f10
+
+      - name: Check every file
+        run: |
+          set -euo pipefail
+          base="https://repo1.maven.org/maven2/${GROUP//.//}/${ARTIFACT}/${VERSION}"
+          mkdir release
+          failures=0
+          checked=0
+          {
+            echo "## ${GROUP}:${ARTIFACT}:${VERSION} on repo1.maven.org"
+            echo
+            echo "| file | bytes | md5 | sha1 | signature |"
+            echo "|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while read -r file; do
+            for suffix in "" .asc .md5 .sha1; do
+              curl -fsS -o "release/$file$suffix" "$base/$file$suffix"
+            done
+            bytes=$(stat -c %s "release/$file")
+            md5_ok=no
+            sha1_ok=no
+            [ "$(md5sum "release/$file" | cut -d' ' -f1)" = "$(tr -d ' \n' < "release/$file.md5")" ] && md5_ok=yes
+            [ "$(sha1sum "release/$file" | cut -d' ' -f1)" = "$(tr -d ' \n' < "release/$file.sha1")" ] && sha1_ok=yes
+            status=$(gpg --batch --status-fd 1 --verify "release/$file.asc" "release/$file" 2>/dev/null || true)
+            validsig=$(printf '%s\n' "$status" | grep '^\[GNUPG:\] VALIDSIG ' || true)
+            signer=$(printf '%s\n' "$validsig" | awk '{print $3}')
+            primary=$(printf '%s\n' "$validsig" | awk '{print $NF}')
+            sig_ok=no
+            if printf '%s\n' "$status" | grep -q '^\[GNUPG:\] GOODSIG ' && [ "$signer" = "$SIGNING" ] \
+              && [ "$primary" = "$PRIMARY" ]; then
+              sig_ok=yes
+            fi
+            echo "$file: $bytes bytes, md5 $md5_ok, sha1 $sha1_ok, signature $sig_ok (signer ${signer:-none}, primary ${primary:-none})"
+            echo "| $file | $bytes | $md5_ok | $sha1_ok | $sig_ok |" >> "$GITHUB_STEP_SUMMARY"
+            checked=$((checked + 1))
+            if [ "$md5_ok$sha1_ok$sig_ok" != yesyesyes ]; then
+              failures=$((failures + 1))
+            fi
+          done < main-files.txt
+          {
+            echo
+            echo "$checked files checked, $failures failed; signer $SIGNING, primary key $PRIMARY"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$checked files checked, $failures failed"
+          if [ "$checked" -eq 0 ] || [ "$failures" -ne 0 ]; then
+            exit 1
+          fi
