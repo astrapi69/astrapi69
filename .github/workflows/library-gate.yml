@@ -1,0 +1,264 @@
+name: library release gate
+
+# The release gate of one family library on one commit, started by hand (RL-076, AG-021): the tests forced, the build
+# (with the API comparison against the last release where the library has gradle/api-compatibility.gradle, RL-128),
+# javadoc, the class file major of every class (RL-078), no pre-release version in the dependency tree (RL-074,
+# RL-075), a build against the runner's empty local Maven repository, and, when asked, where the public API names the
+# types of another library. Job "consumer" publishes the library to the runner's local Maven repository under the
+# expected version and builds one consumer against it (RL-079). The libraries are public; this repository only hosts
+# the workflow. The checks are the scripts in library-gate/.
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: 'The library, a repository of astrapi69 (for example swing-base-components)'
+        required: true
+      ref:
+        description: 'The commit to gate (a full SHA)'
+        required: true
+      expected_version:
+        description: 'projectVersion the commit must carry (empty: not checked, the gate then gates no release)'
+        default: ''
+      api_types_of:
+        description: 'group:artifact of a dependency whose types are searched in the public API (empty: none)'
+        default: ''
+      consumer_repository:
+        description: 'A consumer to build against the library (empty: no consumer job)'
+        default: ''
+      consumer_ref:
+        description: 'The consumer commit'
+        default: ''
+      consumer_version_key:
+        description: 'The key of the library version in the consumer gradle/libs.versions.toml'
+        default: ''
+      consumer_tasks:
+        description: 'Gradle tasks of the consumer'
+        default: 'test'
+      consumer_prepare:
+        description: 'A make target the consumer needs before its tests (empty: none)'
+        default: ''
+      forbidden_references:
+        description: 'Space-separated internal names (pkg/Class.method) no consumer class or family jar may reference'
+        default: ''
+
+permissions:
+  contents: read
+
+# bash with -eo pipefail: without "shell: bash" a run step is "bash -e" only, and a check piped through tee would
+# report green whatever it found (measured once: "1 failures" counted, the step green)
+defaults:
+  run:
+    shell: bash
+
+# The inputs reach the scripts as environment variables, never written into a script's text.
+jobs:
+  gate:
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/gradle-user-home
+      LIBRARY: ${{ inputs.repository }}
+    steps:
+      - name: Checkout the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Checkout the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: astrapi69/${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: lib
+          persist-credentials: false
+      - name: Setup Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - name: Install Xvfb and the harness tools of the own-display plugin
+        run: |
+          sudo apt-get update || echo "apt-get update reported errors; continuing to the install"
+          sudo apt-get install -y xvfb fluxbox wmctrl x11-utils iproute2
+      - name: The gated commit, its version and an empty local Maven repository
+        working-directory: lib
+        env:
+          EXPECTED: ${{ inputs.expected_version }}
+          REF: ${{ inputs.ref }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REF" || { echo "HEAD $(git rev-parse HEAD) is not the input ref $REF"; exit 1; }
+          version=$(sed -n 's/^projectVersion=//p' gradle.properties)
+          echo "gated: $LIBRARY $(git rev-parse HEAD), tree $(git rev-parse 'HEAD^{tree}'), projectVersion $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -n "$EXPECTED" ] && [ "$version" != "$EXPECTED" ]; then echo "projectVersion $version is not $EXPECTED"; exit 1; fi
+          if [ -d "$HOME/.m2/repository" ] && [ -n "$(ls -A "$HOME/.m2/repository")" ]; then echo "the local Maven repository is not empty"; exit 1; fi
+          echo "local Maven repository: empty" | tee -a "$GITHUB_STEP_SUMMARY"
+          java -version 2>&1 | head -1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The tests, forced
+        working-directory: lib
+        run: ./gradlew --no-daemon --no-build-cache test --rerun
+      - name: Count the forced test results
+        if: always()
+        run: python3 -I harness/library-gate/count_tests.py "$LIBRARY test" lib/build/test-results/test | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The build and javadoc
+        working-directory: lib
+        run: |
+          ./gradlew --no-daemon --no-build-cache build javadoc 2>&1 | tee ../build.log
+          grep -E '^apiCompatibility: ' ../build.log | tee -a "$GITHUB_STEP_SUMMARY" || echo "apiCompatibility: not in this build (no gradle/api-compatibility.gradle)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # the measurements below also run after a red build (the API comparison fails the build, and the jar is built
+      # before it), so one run reports everything; the run stays red
+      - name: Class file majors of the jar
+        if: ${{ !cancelled() }}
+        run: |
+          # the library's own jar by its exact name, never a fat jar beside it (mystic-crypt builds a -all jar with its
+          # dependencies, whose classes have other majors; a run once read that one)
+          version=$(sed -n 's/^projectVersion=//p' lib/gradle.properties)
+          jar="lib/build/libs/$LIBRARY-$version.jar"
+          test -f "$jar" || { echo "no $jar"; ls lib/build/libs; exit 1; }
+          python3 -I harness/library-gate/class_majors.py "$jar" 69 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: No pre-release version in the dependency tree
+        if: ${{ !cancelled() }}
+        working-directory: lib
+        run: |
+          ./gradlew --no-daemon dependencies > ../dependencies.txt
+          ./gradlew --no-daemon buildEnvironment > ../build-environment.txt
+          python3 -I ../harness/library-gate/no_prerelease.py ../dependencies.txt ../build-environment.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Types of another library in the public API
+        if: ${{ !cancelled() && inputs.api_types_of != '' }}
+        env:
+          COORDINATES: ${{ inputs.api_types_of }}
+        run: |
+          group=${COORDINATES%%:*}; artifact=${COORDINATES##*:}
+          version=$(sed -n 's/^projectVersion=//p' lib/gradle.properties)
+          jar="lib/build/libs/$LIBRARY-$version.jar"
+          test -f "$jar" || { echo "no $jar"; ls lib/build/libs; exit 1; }
+          found=0
+          for dependency in $(find "$GRADLE_USER_HOME/caches/modules-2/files-2.1/$group/$artifact" -name "$artifact-*.jar" ! -name '*-sources.jar' ! -name '*-javadoc.jar'); do
+            found=1
+            python3 -I harness/library-gate/api_types_of.py "$jar" "$dependency" "$JAVA_HOME/bin/javap" | tee -a api-types.txt
+          done
+          test "$found" = 1 || { echo "no jar of $COORDINATES in the Gradle cache of this build"; exit 1; }
+          cat api-types.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-${{ inputs.repository }}
+          path: |
+            lib/build/test-results/test
+            lib/build/reports/japicmp
+            build.log
+            dependencies.txt
+            build-environment.txt
+            api-types.txt
+          retention-days: 30
+
+  consumer:
+    if: ${{ inputs.consumer_repository != '' }}
+    needs: gate
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/gradle-user-home
+      LIBRARY: ${{ inputs.repository }}
+      CONSUMER: ${{ inputs.consumer_repository }}
+    steps:
+      - name: Checkout the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Checkout the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: astrapi69/${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: lib
+          persist-credentials: false
+      - name: Checkout the consumer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: astrapi69/${{ inputs.consumer_repository }}
+          ref: ${{ inputs.consumer_ref }}
+          path: app
+          persist-credentials: false
+      - name: Setup Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - name: Install Xvfb and the harness tools of the own-display plugin
+        run: |
+          sudo apt-get update || echo "apt-get update reported errors; continuing to the install"
+          sudo apt-get install -y xvfb fluxbox wmctrl x11-utils iproute2 openssl
+      - name: Publish the library to the local Maven repository, unsigned
+        working-directory: lib
+        env:
+          VERSION: ${{ inputs.expected_version }}
+        run: |
+          test -n "$VERSION" || { echo "a consumer build needs expected_version"; exit 1; }
+          # the consumer needs the jar and the pom, not a signature. A library that signs a release version even for the
+          # local repository (swing-model-components: a run had no key, and skipping the signing task left the
+          # publication asking for its .asc files) gets its jar and pom laid out in the local repository by hand,
+          # under the same coordinates and version
+          if ./gradlew --no-daemon -PprojectVersion="$VERSION" -x test publishToMavenLocal; then
+            echo "published with publishToMavenLocal" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            ./gradlew --no-daemon -PprojectVersion="$VERSION" -x test jar generatePomFileForMavenJavaPublication
+            group=$(sed -n 's/^groupPackage=//p' gradle.properties)
+            artifact=$LIBRARY
+            target="$HOME/.m2/repository/${group//.//}/$artifact/$VERSION"
+            mkdir -p "$target"
+            cp "build/libs/$artifact-$VERSION.jar" "$target/$artifact-$VERSION.jar"
+            cp build/publications/mavenJava/pom-default.xml "$target/$artifact-$VERSION.pom"
+            grep -q "<version>$VERSION</version>" "$target/$artifact-$VERSION.pom" || { echo "the pom does not carry $VERSION"; exit 1; }
+            ls -la "$target"
+            echo "laid out by hand in the local Maven repository: $artifact $VERSION, jar and pom, unsigned" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Point the consumer at that version
+        env:
+          VERSION: ${{ inputs.expected_version }}
+          KEY: ${{ inputs.consumer_version_key }}
+        run: python3 -I harness/library-gate/point_consumer.py app/gradle/libs.versions.toml "$KEY" "$VERSION"
+      - name: Prepare the consumer
+        if: ${{ inputs.consumer_prepare != '' }}
+        working-directory: app
+        env:
+          PREPARE: ${{ inputs.consumer_prepare }}
+        run: make $PREPARE
+      - name: The consumer against the library
+        working-directory: app
+        env:
+          TASKS: ${{ inputs.consumer_tasks }}
+        run: |
+          ./gradlew --no-daemon --no-configuration-cache --init-script ../harness/library-gate/maven-local.gradle $TASKS > ../consumer.log 2>&1 || { tail -80 ../consumer.log; exit 1; }
+          grep -o "$LIBRARY-[0-9][0-9.]*\.jar" ../consumer.log | sort -u || true
+      - name: No consumer class and no family jar references what the library took away
+        if: ${{ !cancelled() && inputs.forbidden_references != '' }}
+        env:
+          TARGETS: ${{ inputs.forbidden_references }}
+        run: |
+          args=()
+          for target in $TARGETS; do args+=(--target "$target"); done
+          inputs=()
+          while IFS= read -r directory; do inputs+=("$directory"); done < <(find app -type d -path '*/build/classes' -prune)
+          while IFS= read -r jar; do inputs+=("$jar"); done < <(find "$GRADLE_USER_HOME/caches/modules-2/files-2.1/io.github.astrapi69" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar')
+          test "${#inputs[@]}" -gt 0 || { echo "nothing to scan"; exit 1; }
+          python3 -I harness/library-gate/jar-ref-scan.py "${args[@]}" "${inputs[@]}" > references.txt
+          cat references.txt
+          tail -1 references.txt >> "$GITHUB_STEP_SUMMARY"
+          hits=$(grep -c ' -> ' references.txt || true)
+          echo "forbidden references: $hits" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$hits" = 0
+      - name: Count the consumer test results
+        if: always()
+        run: python3 -I harness/library-gate/count_tests.py "$CONSUMER test" app/build/test-results/test | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the consumer results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: consumer-${{ inputs.consumer_repository }}
+          path: |
+            app/build/test-results
+            consumer.log
+            references.txt
+          retention-days: 30

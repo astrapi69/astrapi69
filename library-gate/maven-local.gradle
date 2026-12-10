@@ -1,0 +1,10 @@
+// Gradle init script: the consumer of a gated library resolves it from the runner's local Maven repository, where
+// the gate's consumer job published it (RL-079).
+beforeSettings { settings ->
+    settings.pluginManagement.repositories.mavenLocal()
+}
+allprojects {
+    repositories {
+        mavenLocal()
+    }
+}

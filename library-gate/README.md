@@ -1,0 +1,43 @@
+# The library release gate
+
+Two workflows of this repository check a release of a family library. Both are started by hand
+(`workflow_dispatch`), read only public repositories and public artifacts, and use no secret. They live here because
+standard runners are free of charge in a public repository, and because one copy then serves every library.
+
+## library release gate (`.github/workflows/library-gate.yml`)
+
+Gates one commit of one library before it is tagged: the tests forced, the build with the API comparison where the
+library has one, javadoc, the class file major of every class, no pre-release version in the dependency tree, and a
+build against an empty local Maven repository. With a consumer named, a second job publishes the library to the
+runner's local Maven repository under the expected version and builds that consumer against it.
+
+```bash
+gh workflow run library-gate.yml -R astrapi69/astrapi69 \
+  -f repository=crypt-data -f ref=<full SHA> -f expected_version=13.4 \
+  -f consumer_repository=mystic-crypt -f consumer_ref=<full SHA> -f consumer_version_key=crypt-data-version
+```
+
+The run summary names the gated commit, its tree and its version, and one line per check with what it measured. A
+check that found nothing to measure fails; it never reads as green.
+
+The scripts the workflow calls are the files of this directory:
+
+| File | What it checks |
+|---|---|
+| `count_tests.py` | counts the JUnit results of a test task; no results or a failure fails |
+| `class_majors.py` | the class file major of every class in the jar |
+| `no_prerelease.py` | no SNAPSHOT anywhere, no pre-release version on the runtime classpath |
+| `api_types_of.py` | lists where the public API names a type of another library |
+| `point_consumer.py` | sets the library's version key in the consumer's version catalog |
+| `maven-local.gradle` | init script: the consumer resolves the library from the local Maven repository |
+| `jar-ref-scan.py` | lists the classes that still reference what the library took away |
+
+## central release check (`.github/workflows/central-release-check.yml`)
+
+Reads a published release from repo1.maven.org the way a consumer does: the same file set as the release before,
+every checksum, and every signature made by the expected signing key of the expected primary key.
+
+```bash
+gh workflow run central-release-check.yml -R astrapi69/astrapi69 \
+  -f artifact=crypt-data -f version=13.4 -f previous_version=13.3.2
+```
