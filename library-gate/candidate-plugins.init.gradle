@@ -1,0 +1,11 @@
+// Gradle init script: every build on the runner finds a candidate that is a Gradle plugin in the runner's local Maven
+// repository. The consumer job puts it into the Gradle home's init.d, with @LOCAL_REPOSITORY@ replaced by the
+// repository's path, so it also reaches a build a consumer test starts itself: such a build is not given the gate's
+// --init-script, and one started with its own -Dmaven.repo.local would look for mavenLocal() elsewhere. Plugins only:
+// a plugin is applied while a build is configured, a library is resolved only when a task asks for it (RL-079).
+beforeSettings { settings ->
+    settings.pluginManagement.repositories.maven {
+        name = 'libraryGateCandidate'
+        url = uri('@LOCAL_REPOSITORY@')
+    }
+}
