@@ -9,7 +9,10 @@ standard runners are free of charge in a public repository, and because one copy
 Gates one commit of one library before it is tagged: the tests forced, the build with the API comparison where the
 library has one, javadoc, the class file major of every class, no pre-release version in the dependency tree, and a
 build against an empty local Maven repository. With a consumer named, a second job publishes the library to the
-runner's local Maven repository under the expected version and builds that consumer against it.
+runner's local Maven repository under the expected version and builds that consumer against it. The consumer's
+dependency verification files are given the candidate's checksums first, as the pull request that later takes the
+release gives them, so the consumer runs verified and needs no `--dependency-verification lenient`; and a build a
+consumer test starts itself finds a candidate that is a Gradle plugin too.
 
 ```bash
 gh workflow run library-gate.yml -R astrapi69/astrapi69 \
@@ -35,6 +38,8 @@ The scripts the workflow calls are the files of this directory:
 | `api_types_of.py` | lists where the public API names a type of another library |
 | `point_consumer.py` | sets the library's version key in the consumer's version catalog |
 | `maven-local.gradle` | init script: the consumer resolves the library from the local Maven repository |
+| `trust_candidate.py` | writes the checksums of the published candidate into every dependency verification file of the consumer |
+| `candidate-plugins.init.gradle` | init script for the Gradle home's init.d: every build on the runner, one a consumer test starts included, finds a candidate Gradle plugin |
 | `jar-ref-scan.py` | lists the classes that still reference what the library took away |
 
 ## central release check (`.github/workflows/central-release-check.yml`)

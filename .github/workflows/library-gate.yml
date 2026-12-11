@@ -223,6 +223,8 @@ jobs:
           VERSION: ${{ inputs.expected_version }}
         run: |
           test -n "$VERSION" || { echo "a consumer build needs expected_version"; exit 1; }
+          # the files published after this stamp are the candidate the consumer's verification files trust below
+          touch "$RUNNER_TEMP/before-publish.stamp"
           # the consumer needs the jar and the pom, not a signature. A library that signs a release version even for the
           # local repository (swing-model-components: a run had no key, and skipping the signing task left the
           # publication asking for its .asc files) gets its jar and pom laid out in the local repository by hand,
@@ -246,6 +248,25 @@ jobs:
           VERSION: ${{ inputs.expected_version }}
           KEY: ${{ inputs.consumer_version_key }}
         run: python3 -I harness/library-gate/point_consumer.py app/gradle/libs.versions.toml "$KEY" "$VERSION"
+      - name: The consumer's verification files trust the candidate
+        # As the pull request that takes the release will: each gradle/verification-metadata.xml of the consumer, its
+        # plugin builds' included, gets the checksums of the files just published, so the consumer verifies the
+        # candidate rather than being run with --dependency-verification lenient. A consumer without such a file is
+        # left as it is, and the step says so
+        env:
+          VERSION: ${{ inputs.expected_version }}
+        run: |
+          python3 -I harness/library-gate/trust_candidate.py app "$HOME/.m2/repository" "$VERSION" \
+            "$RUNNER_TEMP/before-publish.stamp" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Every build on the runner finds a candidate plugin
+        # A consumer test that starts a build of its own (mystic-crypt-ui starts a plugin build offline, with a local
+        # repository of its own) is not given the --init-script below, and its build failed to find own-display 1.1
+        # in run 48772072679. An init script in the Gradle home's init.d reaches that build too
+        run: |
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          sed "s|@LOCAL_REPOSITORY@|$HOME/.m2/repository|" harness/library-gate/candidate-plugins.init.gradle \
+            > "$GRADLE_USER_HOME/init.d/library-gate-candidate.init.gradle"
+          grep -n "url = uri('$HOME/.m2/repository')" "$GRADLE_USER_HOME/init.d/library-gate-candidate.init.gradle"
       - name: Prepare the consumer
         if: ${{ inputs.consumer_prepare != '' }}
         working-directory: app
