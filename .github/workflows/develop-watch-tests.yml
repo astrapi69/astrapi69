@@ -1,0 +1,31 @@
+name: develop watch tests
+
+# The tests of the develop watch (develop-watch/), on every change to it. They drive develop_watch.py as a program
+# against a fake gh and never ask GitHub; whether the action itself works is shown by the first runs of a repository
+# that calls it (develop-watch/README.md).
+on:
+  pull_request:
+    paths:
+      - 'develop-watch/**'
+      - '.github/workflows/develop-watch-tests.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'develop-watch/**'
+      - '.github/workflows/develop-watch-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The watch's tests
+        run: python3 -I develop-watch/develop_watch_test.py
