@@ -1,0 +1,34 @@
+name: develop watch
+description: >-
+  Keeps one issue open per workflow while its newest push or scheduled run on develop is red, and closes it when the
+  next one passes (develop_watch.py of this directory)
+inputs:
+  run-id:
+    description: >-
+      A completed push or scheduled run on develop of the calling repository: on workflow_run the run that woke the
+      watch, on workflow_dispatch the run given by hand
+    required: true
+  replay:
+    description: >-
+      true reports the given run itself and says so (a run given by hand); false lets the newest run of its workflow
+      on develop decide
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Report the state of the workflow on develop
+      shell: bash
+      env:
+        # the calling job's token: its permissions (actions: read, issues: write) are the watch's
+        GH_TOKEN: ${{ github.token }}
+        REPOSITORY: ${{ github.repository }}
+        RUN_ID: ${{ inputs.run-id }}
+        REPLAY: ${{ inputs.replay }}
+      run: |
+        case "$REPLAY" in
+          true) replay=--replay ;;
+          false) replay= ;;
+          *) echo "develop watch: replay must be true or false, given: '$REPLAY'; nothing reported" >&2; exit 2 ;;
+        esac
+        python3 -I "$GITHUB_ACTION_PATH/develop_watch.py" "$REPOSITORY" "$RUN_ID" $replay
