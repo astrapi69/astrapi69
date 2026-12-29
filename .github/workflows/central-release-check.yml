@@ -2,10 +2,11 @@ name: central release check
 
 # Started by hand only, once a release is published in the Central Portal. It reads the release from
 # repo1.maven.org the way a consumer does: the release directory lists the same files as the previous release's,
-# with the version changed; every file answers 200; its .md5 and .sha1 match it; and its .asc is a good signature
-# made by the expected signing key of the expected primary key, both compared by fingerprint, read from gpg's
-# status lines. The key comes from a keyserver, as the library's README tells a consumer to fetch it. Each file
-# gets a line in the run summary; a missing file, a mismatch or an empty listing turns the run red.
+# with the version changed and the checksum files left out that depend on the upload path; every file answers 200;
+# its .md5 and .sha1 match it; and its .asc is a good signature made by the expected signing key of the expected
+# primary key, both compared by fingerprint, read from gpg's status lines. The key comes from a keyserver, as the
+# library's README tells a consumer to fetch it. Each file gets a line in the run summary; a missing file, a
+# mismatch or an empty listing turns the run red.
 on:
   workflow_dispatch:
     inputs:
@@ -58,9 +59,19 @@ jobs:
             curl -fsS "$base/$1/" | grep -o 'href="[^"]*"' | sed -e 's/^href="//' -e 's/"$//' \
               | grep -v -e '^\.\./$' | sed "s/${1//./\\.}/VERSION/g" | sort
           }
-          list "$PREVIOUS" > previous.txt
-          list "$VERSION" > current.txt
-          echo "previous release $PREVIOUS: $(wc -l < previous.txt) files; release $VERSION: $(wc -l < current.txt) files"
+          # The upload path decides which further checksum files a release gets, not the release: the one before the
+          # Central Portal left .md5 and .sha1 of every signature, the Portal leaves .sha512 of every file. They are
+          # left out of the comparison and counted; the .md5, .sha1 and .asc of every file are compared here and
+          # checked below.
+          comparable() {
+            grep -v -E '(\.asc\.(md5|sha1|sha256|sha512)|\.sha256|\.sha512)$' "$1"
+          }
+          list "$PREVIOUS" > previous-all.txt
+          list "$VERSION" > current-all.txt
+          comparable previous-all.txt > previous.txt
+          comparable current-all.txt > current.txt
+          echo "previous release $PREVIOUS: $(wc -l < previous-all.txt) files, $(wc -l < previous.txt) compared;" \
+            "release $VERSION: $(wc -l < current-all.txt) files, $(wc -l < current.txt) compared"
           if [ ! -s current.txt ]; then
             echo "::error::the directory of $VERSION lists no files"
             exit 1

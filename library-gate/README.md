@@ -45,7 +45,9 @@ The scripts the workflow calls are the files of this directory:
 ## central release check (`.github/workflows/central-release-check.yml`)
 
 Reads a published release from repo1.maven.org the way a consumer does: the same file set as the release before,
-every checksum, and every signature made by the expected signing key of the expected primary key.
+the `.md5` and `.sha1` of every file, and every signature made by the expected signing key of the expected primary
+key. Checksum files that only the upload path decides (`.asc.md5`, `.asc.sha1`, `.sha256`, `.sha512`) are left out
+of the comparison, so a first release through the Central Portal compares with the last one before it.
 
 ```bash
 gh workflow run central-release-check.yml -R astrapi69/astrapi69 \
