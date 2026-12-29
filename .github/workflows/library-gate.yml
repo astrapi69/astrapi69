@@ -11,8 +11,15 @@ on:
   workflow_dispatch:
     inputs:
       repository:
-        description: 'The library, a repository of astrapi69 (for example swing-base-components)'
+        description: 'The library, a repository of the owner below (for example swing-base-components)'
         required: true
+      owner:
+        description: 'The owner of the library'
+        type: choice
+        options:
+          - astrapi69
+          - lightblueseas
+        default: astrapi69
       ref:
         description: 'The commit to gate (a full SHA)'
         required: true
@@ -67,7 +74,7 @@ jobs:
       - name: Checkout the library
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: astrapi69/${{ inputs.repository }}
+          repository: ${{ inputs.owner }}/${{ inputs.repository }}
           ref: ${{ inputs.ref }}
           path: lib
           persist-credentials: false
@@ -109,10 +116,11 @@ jobs:
         env:
           EXPECTED: ${{ inputs.expected_version }}
           REF: ${{ inputs.ref }}
+          OWNER: ${{ inputs.owner }}
         run: |
           test "$(git rev-parse HEAD)" = "$REF" || { echo "HEAD $(git rev-parse HEAD) is not the input ref $REF"; exit 1; }
           version=$(sed -n 's/^projectVersion=//p' gradle.properties)
-          echo "gated: $LIBRARY $(git rev-parse HEAD), tree $(git rev-parse 'HEAD^{tree}'), projectVersion $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "gated: $OWNER/$LIBRARY $(git rev-parse HEAD), tree $(git rev-parse 'HEAD^{tree}'), projectVersion $version" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ -n "$EXPECTED" ] && [ "$version" != "$EXPECTED" ]; then echo "projectVersion $version is not $EXPECTED"; exit 1; fi
           if [ -d "$HOME/.m2/repository" ] && [ -n "$(ls -A "$HOME/.m2/repository")" ]; then echo "the local Maven repository is not empty"; exit 1; fi
           echo "local Maven repository: empty" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -197,7 +205,7 @@ jobs:
       - name: Checkout the library
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: astrapi69/${{ inputs.repository }}
+          repository: ${{ inputs.owner }}/${{ inputs.repository }}
           ref: ${{ inputs.ref }}
           path: lib
           persist-credentials: false
