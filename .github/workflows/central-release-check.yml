@@ -55,9 +55,10 @@ jobs:
         run: |
           set -euo pipefail
           base="https://repo1.maven.org/maven2/${GROUP//.//}/${ARTIFACT}"
+          # Only the version behind the artifact id is replaced: 12 also stands in the suffix .sha512.
           list() {
             curl -fsS "$base/$1/" | grep -o 'href="[^"]*"' | sed -e 's/^href="//' -e 's/"$//' \
-              | grep -v -e '^\.\./$' | sed "s/${1//./\\.}/VERSION/g" | sort
+              | grep -v -e '^\.\./$' | sed "s/^\(${ARTIFACT}-\)${1//./\\.}/\1VERSION/" | sort
           }
           # The upload path decides which further checksum files a release gets, not the release: the one before the
           # Central Portal left .md5 and .sha1 of every signature, the Portal leaves .sha512 of every file. They are
@@ -80,7 +81,8 @@ jobs:
             echo "::error::the file set of $VERSION differs from the one of $PREVIOUS (lines above: < previous, > new)"
             exit 1
           fi
-          grep -v -E '\.(asc|md5|sha1|sha256|sha512)$' current.txt | sed "s/VERSION/$VERSION/g" > main-files.txt
+          grep -v -E '\.(asc|md5|sha1|sha256|sha512)$' current.txt \
+            | sed "s/^\(${ARTIFACT}-\)VERSION/\1$VERSION/" > main-files.txt
           echo "files to check: $(wc -l < main-files.txt)"
           cat main-files.txt
           if [ ! -s main-files.txt ]; then
