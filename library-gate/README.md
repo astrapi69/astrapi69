@@ -20,8 +20,8 @@ gh workflow run library-gate.yml -R astrapi69/astrapi69 \
   -f consumer_repository=mystic-crypt -f consumer_ref=<full SHA> -f consumer_version_key=crypt-data-version
 ```
 
-A library of lightblueseas is gated with `-f owner=lightblueseas`; without it the owner is astrapi69. The consumer is
-always a repository of astrapi69.
+A library of lightblueseas is gated with `-f owner=lightblueseas`, and a consumer of lightblueseas is named with
+`-f consumer_owner=lightblueseas`; without them the owner is astrapi69.
 
 The run summary names the gated commit, its tree and its version, and one line per check with what it measured. A
 check that found nothing to measure fails; it never reads as green.

@@ -32,6 +32,13 @@ on:
       consumer_repository:
         description: 'A consumer to build against the library (empty: no consumer job)'
         default: ''
+      consumer_owner:
+        description: 'The owner of the consumer'
+        type: choice
+        options:
+          - astrapi69
+          - lightblueseas
+        default: astrapi69
       consumer_ref:
         description: 'The consumer commit'
         default: ''
@@ -212,7 +219,7 @@ jobs:
       - name: Checkout the consumer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: astrapi69/${{ inputs.consumer_repository }}
+          repository: ${{ inputs.consumer_owner }}/${{ inputs.consumer_repository }}
           ref: ${{ inputs.consumer_ref }}
           path: app
           persist-credentials: false
