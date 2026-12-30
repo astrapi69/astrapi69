@@ -6,7 +6,8 @@ name: central release check
 # its .md5 and .sha1 match it; and its .asc is a good signature made by the expected signing key of the expected
 # primary key, both compared by fingerprint, read from gpg's status lines. The key comes from a keyserver, as the
 # library's README tells a consumer to fetch it. Each file gets a line in the run summary; a missing file, a
-# mismatch or an empty listing turns the run red.
+# mismatch or an empty listing turns the run red. A jar the release leaves out on purpose is named by its classifier
+# in dropped_classifier; it has to be in the previous release and must not be in the new one.
 on:
   workflow_dispatch:
     inputs:
@@ -23,6 +24,10 @@ on:
       previous_version:
         description: 'The release before it, whose file set the new one must have'
         required: true
+      dropped_classifier:
+        description: 'Classifier of a jar the previous release had and this one leaves out on purpose (for example all)'
+        required: false
+        default: ''
       primary_fingerprint:
         description: 'Fingerprint of the primary key, 40 hex digits without spaces'
         required: true
@@ -48,6 +53,7 @@ jobs:
       ARTIFACT: ${{ inputs.artifact }}
       VERSION: ${{ inputs.version }}
       PREVIOUS: ${{ inputs.previous_version }}
+      DROPPED: ${{ inputs.dropped_classifier }}
       PRIMARY: ${{ inputs.primary_fingerprint }}
       SIGNING: ${{ inputs.signing_fingerprint }}
     steps:
@@ -76,6 +82,17 @@ jobs:
           if [ ! -s current.txt ]; then
             echo "::error::the directory of $VERSION lists no files"
             exit 1
+          fi
+          if [ -n "$DROPPED" ]; then
+            jar="${ARTIFACT}-VERSION-${DROPPED}.jar"
+            if ! grep -qxF "$jar" previous.txt; then
+              echo "::error::dropped_classifier is $DROPPED, but $PREVIOUS has no jar with it"
+              exit 1
+            fi
+            # the jar with its signature and its checksums; one of them in the new release still shows in the diff
+            awk -v jar="$jar" 'index($0, jar) != 1' previous.txt > kept.txt
+            echo "left out on purpose: $(($(wc -l < previous.txt) - $(wc -l < kept.txt))) files of $jar"
+            mv kept.txt previous.txt
           fi
           if ! diff previous.txt current.txt; then
             echo "::error::the file set of $VERSION differs from the one of $PREVIOUS (lines above: < previous, > new)"
