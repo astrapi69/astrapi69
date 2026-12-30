@@ -2,6 +2,8 @@
 // the gate's consumer job published it (RL-079).
 beforeSettings { settings ->
     settings.pluginManagement.repositories.mavenLocal()
+    // named here because Gradle no longer adds it by itself once a repository is named; see candidate-plugins.init.gradle
+    settings.pluginManagement.repositories.gradlePluginPortal()
 }
 allprojects {
     repositories {

@@ -8,4 +8,7 @@ beforeSettings { settings ->
         name = 'libraryGateCandidate'
         url = uri('@LOCAL_REPOSITORY@')
     }
+    // Gradle asks the plugin portal by itself only as long as nobody names a repository; a build whose settings name
+    // none would find no plugin but the candidate
+    settings.pluginManagement.repositories.gradlePluginPortal()
 }
